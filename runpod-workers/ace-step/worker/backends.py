@@ -31,6 +31,7 @@ from worker_common.media import probe_wav
 from worker_common.service import Adapter, Deadline, InferenceOutput
 
 from .config import MusicConfig
+from . import diagnostics
 
 logger = get_logger("ace-step")
 
@@ -151,6 +152,12 @@ class AceStepAdapter(Adapter):
         seed = request.get("seed")
         # Бюджет задачи включает загрузку модели: время генерации меряется отдельно.
         started_generation = time.monotonic()
+        # G9.80: тишина в WAV при формально успешной задаче. Декодер оборачивается,
+        # чтобы видеть латенты на входе, а уровень готового файла измеряется ниже.
+        collector = diagnostics.Collector()
+        collector.fact("versions", diagnostics.versions())
+        diagnostics.instrument(self._pipe, collector)
+        collector.attach()
         try:
             with tempfile.TemporaryDirectory(prefix="ace-step-") as directory:
                 target = os.path.join(directory, "music.wav")
@@ -174,9 +181,21 @@ class AceStepAdapter(Adapter):
             if type(error).__name__ == "OutOfMemoryError":
                 raise WorkerError("generation_failed", "GPU is out of memory for music generation")
             raise WorkerError("generation_failed", sanitize(repr(error))[:300])
+        finally:
+            collector.detach()
 
         normalized = _to_pcm16(data)
         meta = probe_wav(normalized)
+        peak = diagnostics.wav_peak(normalized)
+        if peak is not None:
+            meta["peak_level"] = round(peak, 6)
+            if peak < diagnostics.MIN_PEAK_LEVEL:
+                # Fail-closed: заголовок валиден, но звука нет — это сломанная
+                # генерация, а не «тихая музыка». В сообщении — версии, латенты и логи.
+                message = "silent audio peak=%.6f %s" % (peak, collector.failure_text())
+                logger.error("generation_silent %s", message[:500])
+                raise WorkerError("generation_failed", sanitize(message)[:700])
+        meta["diagnostics"] = collector.summary()
         return InferenceOutput(
             artifact=normalized,
             format="wav",
