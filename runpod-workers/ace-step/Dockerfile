@@ -26,6 +26,13 @@ RUN python3 -m pip install --upgrade pip \
     && python3 -m pip install -r requirements.txt \
     && python3 -m pip install --no-deps ./common
 
+# G9.80: свежий diffusers регистрирует custom ops с device_types (нужен torch >= 2.6),
+# а базовый образ runpod/pytorch содержит 2.4.0. Обновляем torch-стек на cu124
+# (CUDA базового образа 12.4), иначе импорт acestep падает на старте воркера.
+RUN python3 -m pip install --upgrade \
+      "torch==2.6.0" "torchvision==0.21.0" "torchaudio==2.6.0" \
+      --index-url https://download.pytorch.org/whl/cu124
+
 # ACE-Step ставится из исходников с --no-deps: иначе pip заменит CUDA-сборку torch
 # на версию из PyPI вместе с torchaudio/torchvision.
 RUN python3 -m pip install --no-deps "git+https://github.com/ACE-Step/ACE-Step.git@${ACE_STEP_REF}"
