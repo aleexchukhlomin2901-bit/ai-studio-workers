@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "worker-common"
+version = "1.0.0"
+description = "Shared RunPod worker infrastructure for AI Production Studio"
+requires-python = ">=3.9"
+dependencies = []
+
+[tool.setuptools]
+packages = ["worker_common"]
