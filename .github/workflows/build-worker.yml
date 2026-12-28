@@ -1,0 +1,74 @@
+# Собирает наш RunPod Serverless worker для ACE-Step (x86) и публикует в GHCR.
+#
+# Зачем: на Apple Silicon локальная сборка даёт arm64-образ, который RunPod не запустит.
+# GitHub-раннер — x86, сборка воспроизводимая.
+#
+# Запуск: Actions → «Build ACE-Step worker» → Run workflow (или через API — см. tools/).
+#
+# Результат: ghcr.io/<owner>/ace-step-worker:latest
+# Важно: после первой сборки пакет приватный → Packages → Package settings → Public,
+# либо добавить registry credentials в RunPod.
+
+name: Build ACE-Step worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      acestep_ref:
+        description: 'Git ref репозитория ACE-Step (v1 3.5B)'
+        required: false
+        default: 'main'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compute image name (lowercase owner)
+        id: image
+        run: |
+          OWNER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          echo "name=ghcr.io/${OWNER}/ace-step-worker" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: runpod-workers
+          file: runpod-workers/ace-step/Dockerfile
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            ACE_STEP_REF=${{ inputs.acestep_ref }}
+            PRELOAD_MODEL=1
+          tags: |
+            ${{ steps.image.outputs.name }}:latest
+            ${{ steps.image.outputs.name }}:run-${{ github.run_number }}
+
+      - name: Summary
+        run: |
+          {
+            echo "### Образ worker'а готов"
+            echo ""
+            echo '```'
+            echo "${{ steps.image.outputs.name }}:latest"
+            echo '```'
+            echo ""
+            echo "Дальше: создать Serverless endpoint (RunPod GraphQL) и прописать RUNPOD_MUSIC_ENDPOINT_ID."
+          } >> "$GITHUB_STEP_SUMMARY"
