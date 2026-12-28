@@ -93,5 +93,66 @@ class VersionsTest(unittest.TestCase):
             self.assertIsInstance(result[name], str)
 
 
+class _FakeTensor:
+    """Минимальная замена torch.Tensor для проверки describe/instrument без torch."""
+
+    def __init__(self, value: float) -> None:
+        self.value = value
+        self.dtype = "float32"
+        self.shape = (1, 2)
+
+    def abs(self) -> "_FakeTensor":
+        return self
+
+    def max(self) -> float:
+        return self.value
+
+    def mean(self) -> float:
+        return self.value
+
+
+class _FakeDcae:
+    """Декодер-пустышка: возвращает пару (ignored, [тензор]) как MusicDCAE.decode."""
+
+    def decode(self, latents, sr=48_000):  # noqa: ANN001, D401 - duck typing как в ACE-Step
+        return None, [_FakeTensor(0.25)]
+
+
+class _FakePipe:
+    def __init__(self) -> None:
+        self.music_dcae = _FakeDcae()
+
+
+class InstrumentTest(unittest.TestCase):
+    def test_decode_hook_records_latents_and_output(self) -> None:
+        pipe = _FakePipe()
+        collector = diagnostics.Collector()
+        diagnostics.instrument(pipe, collector)
+        pipe.music_dcae.decode(_FakeTensor(0.5), sr=48_000)
+        self.assertIn("max=0.500000", collector.facts.get("latents", ""))
+        self.assertIn("max=0.250000", collector.facts.get("decode", ""))
+        self.assertIn("latents[max=0.500000", collector.failure_text())
+
+    def test_hook_follows_the_current_job(self) -> None:
+        # Пайплайн заменяет объект декодера между задачами: факты должны попадать
+        # в коллектор той задачи, которая выполняется сейчас.
+        first = diagnostics.Collector()
+        second = diagnostics.Collector()
+        pipe = _FakePipe()
+        diagnostics.instrument(pipe, first)
+        diagnostics.instrument(pipe, second)
+        pipe.music_dcae.decode(_FakeTensor(0.75), sr=48_000)
+        self.assertNotIn("latents", first.facts)
+        self.assertIn("max=0.750000", second.facts.get("latents", ""))
+
+    def test_missing_decoder_is_reported_not_fatal(self) -> None:
+        class _Empty:
+            music_dcae = None
+
+        collector = diagnostics.Collector()
+        diagnostics.instrument(_Empty(), collector)
+        self.assertTrue(any("decode hook skipped" in line for line in collector.lines))
+
+
 if __name__ == "__main__":
     unittest.main()

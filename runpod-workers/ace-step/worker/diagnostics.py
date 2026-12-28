@@ -22,6 +22,10 @@ MAX_LINE_CHARS = 160
 # а «нулевой» выход модели лежит около -90 dBFS (1 отсчёт PCM16).
 MIN_PEAK_LEVEL = 0.002
 
+# Коллектор текущей задачи: хук декодера патчится на классе (один раз за процесс),
+# а факты складывает в тот Collector, который обслуживает выполняющуюся задачу.
+_ACTIVE: Optional["Collector"] = None
+
 
 class Collector:
     """Собирает факты и логи одной генерации; ставится и снимается на время инференса."""
@@ -82,7 +86,7 @@ class Collector:
         payload["log_tail"] = self.lines[-limit:]
         return payload
 
-    def failure_text(self, limit: int = 4) -> str:
+    def failure_text(self, limit: int = 2) -> str:
         """Компактная строка для сообщения об ошибке (RunPod обрезает длинные ответы)."""
         parts: List[str] = []
         versions = self.facts.get("versions")
@@ -93,13 +97,17 @@ class Collector:
                     for name in ("torch", "diffusers", "transformers")
                 )
             )
-        for name in ("latents", "decode", "decode_overlap"):
+        # Латентовые факты идут ДО логов: при обрезке ответа именно они решают,
+        # где потерялся сигнал — в диффузии или в декодере.
+        for name in ("latents", "decode", "latents_overlap", "decode_overlap"):
             value = self.facts.get(name)
             if value:
-                parts.append("%s:%s" % (name, value))
+                parts.append("%s[%s]" % (name, value))
         if self.lines:
-            parts.append("| " + " // ".join(self.lines[-limit:]))
-        return " ".join(parts)[:600]
+            head = self.lines[:1]
+            tail = self.lines[-limit:]
+            parts.append("| " + " // ".join(head + tail))
+        return " ".join(parts)[:700]
 
 
 def versions() -> Dict[str, str]:
@@ -184,23 +192,36 @@ def instrument(pipe: Any, collector: Collector) -> None:
 
     Так видно, где именно теряется сигнал: латенты уже нулевые (диффузия) или
     латенты нормальные, а декодер отдаёт тишину (VAE/вокодер).
+
+    Патчится КЛАСС, а не экземпляр: ACE-Step грузит веса лениво в первом вызове
+    и заменяет `pipe.music_dcae` новым объектом, поэтому хук на экземпляре терялся.
     """
+    global _ACTIVE
+    _ACTIVE = collector
     dcae = getattr(pipe, "music_dcae", None)
-    if dcae is None or getattr(dcae, "_acestep_diagnostics", False):
+    if dcae is None:
+        collector.note("decode hook skipped: pipe.music_dcae is not initialised yet")
+        return
+    cls = type(dcae)
+    if getattr(cls, "_acestep_diagnostics", False):
         return
     for name in ("decode", "decode_overlap"):
-        original = getattr(dcae, name, None)
+        original = getattr(cls, name, None)
         if not callable(original):
             continue
 
         def wrapped(*args: Any, _original=original, _name=name, **kwargs: Any) -> Any:
-            latents = args[0] if args else kwargs.get("latents")
-            collector.fact("%s_input" % _name, describe(latents))
+            # Патчится класс, поэтому args[0] — сам декодер, а латенты идут вторым.
+            latents = args[1] if len(args) > 1 else kwargs.get("latents")
+            current = _ACTIVE
+            if current is not None:
+                current.fact("%s_input" % _name, describe(latents))
             produced = _original(*args, **kwargs)
-            if _name == "decode":
-                collector.fact("latents", describe(latents))
-                collector.fact("decode", describe(produced))
+            if current is not None:
+                current.fact("latents" if _name == "decode" else "latents_overlap", describe(latents))
+                current.fact("decode" if _name == "decode" else "decode_overlap", describe(produced))
             return produced
 
-        setattr(dcae, name, wrapped)
-    setattr(dcae, "_acestep_diagnostics", True)
+        setattr(cls, name, wrapped)
+    setattr(cls, "_acestep_diagnostics", True)
+    collector.note("decode hook installed on %s" % cls.__name__)
