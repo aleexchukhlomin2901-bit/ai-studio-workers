@@ -1,0 +1,32 @@
+{
+  "$comment": "Данные из официального репозитория ACE-Step (github.com/ACE-Step/ACE-Step) и карточки ACE-Step/ACE-Step-v1-3.5B: Apache-2.0, класс ACEStepPipeline, layout чекпоинтов music_dcae_f8c8/music_vocoder/ace_step_transformer/umt5-base.",
+  "model_id": "ACE-Step/ACE-Step-v1-3.5B",
+  "license": "apache-2.0",
+  "repo_size_gb": 8.28,
+  "checkpoint_dirs": ["music_dcae_f8c8", "music_vocoder", "ace_step_transformer", "umt5-base"],
+  "output": {
+    "format": "wav",
+    "sample_rate": 48000
+  },
+  "recommended_gpu": "RTX 4090 24GB (пик VRAM ≈ 8–12 ГБ)",
+  "defaults": {
+    "infer_step": 60,
+    "guidance_scale": 15.0,
+    "scheduler_type": "euler",
+    "cfg_type": "apg",
+    "omega_scale": 10.0,
+    "audio_duration": 60.0
+  },
+  "limits": {
+    "min_duration_seconds": 5.0,
+    "max_duration_seconds": 240.0,
+    "max_prompt_chars": 1000,
+    "max_lyrics_chars": 4000,
+    "min_steps": 8,
+    "max_steps": 120,
+    "min_guidance": 1.0,
+    "max_guidance": 30.0,
+    "max_job_seconds": 300.0,
+    "max_artifact_bytes": 104857600
+  }
+}
