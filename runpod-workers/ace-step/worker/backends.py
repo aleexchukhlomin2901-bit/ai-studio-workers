@@ -156,6 +156,7 @@ class AceStepAdapter(Adapter):
         # чтобы видеть латенты на входе, а уровень готового файла измеряется ниже.
         collector = diagnostics.Collector()
         collector.fact("versions", diagnostics.versions())
+        diagnostics.set_decoder_dtype(request.get("dcae_dtype") or None)
         diagnostics.instrument(self._pipe, collector)
         collector.attach()
         try:

@@ -62,6 +62,14 @@ def validate(payload: Any, config: MusicConfig) -> Dict[str, Any]:
             "worker serves %s, requested %r" % (config.model_id, requested_model),
         )
 
+    # Диагностический флаг (G9.80): точность декодера для одной задачи.
+    dcae_dtype = optional_text(data.get("dcae_dtype"), "dcae_dtype", 16).lower()
+    if dcae_dtype not in ("", "float32", "float16", "bfloat16"):
+        raise WorkerError(
+            "invalid_parameter",
+            "dcae_dtype must be float32, float16 or bfloat16",
+        )
+
     return {
         "prompt": prompt,
         "lyrics": lyrics,
@@ -71,6 +79,7 @@ def validate(payload: Any, config: MusicConfig) -> Dict[str, Any]:
         "guidance_scale": guidance,
         "seed": seed_value(data.get("seed")),
         "request_id": request_id(data.get("request_id")),
+        "dcae_dtype": dcae_dtype,
     }
 
 

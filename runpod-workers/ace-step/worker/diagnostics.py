@@ -26,6 +26,28 @@ MIN_PEAK_LEVEL = 0.002
 # а факты складывает в тот Collector, который обслуживает выполняющуюся задачу.
 _ACTIVE: Optional["Collector"] = None
 
+# Экспериментальный переключатель точности декодера: bf16-VAE ACE-Step на части GPU
+# отдаёт почти нулевой звук. None — «как в пайплайне».
+_FORCE_DTYPE: Optional[str] = None
+
+_DTYPES = {"float32": "float32", "float16": "float16", "bfloat16": "bfloat16"}
+
+
+def set_decoder_dtype(name: Optional[str]) -> None:
+    """Задаёт точность декодера для текущей задачи (None — не вмешиваться)."""
+    global _FORCE_DTYPE
+    key = (name or "").strip().lower()
+    _FORCE_DTYPE = _DTYPES.get(key)
+
+
+def _torch_dtype(name: str) -> Any:
+    try:
+        import torch
+
+        return getattr(torch, name)
+    except Exception:  # noqa: BLE001 - без torch хука и не будет
+        return None
+
 
 class Collector:
     """Собирает факты и логи одной генерации; ставится и снимается на время инференса."""
@@ -187,22 +209,34 @@ def describe(values: Any) -> str:
     return type(candidate).__name__
 
 
+def _decoder_class(pipe: Any) -> Any:
+    """Класс декодера даже до загрузки весов: ACE-Step создаёт `music_dcae` лениво."""
+    dcae = getattr(pipe, "music_dcae", None)
+    if dcae is not None:
+        return type(dcae)
+    try:
+        from acestep.music_dcae.music_dcae_pipeline import MusicDCAE
+
+        return MusicDCAE
+    except Exception:  # noqa: BLE001 - пакет может быть ещё не импортирован
+        return None
+
+
 def instrument(pipe: Any, collector: Collector) -> None:
     """Оборачивает декодер, чтобы видеть латенты на входе и звук на выходе.
 
     Так видно, где именно теряется сигнал: латенты уже нулевые (диффузия) или
     латенты нормальные, а декодер отдаёт тишину (VAE/вокодер).
 
-    Патчится КЛАСС, а не экземпляр: ACE-Step грузит веса лениво в первом вызове
-    и заменяет `pipe.music_dcae` новым объектом, поэтому хук на экземпляре терялся.
+    Патчится КЛАСС: ACE-Step грузит веса лениво в первом вызове и создаёт
+    `pipe.music_dcae` уже внутри генерации, поэтому хук на экземпляре терялся.
     """
     global _ACTIVE
     _ACTIVE = collector
-    dcae = getattr(pipe, "music_dcae", None)
-    if dcae is None:
-        collector.note("decode hook skipped: pipe.music_dcae is not initialised yet")
+    cls = _decoder_class(pipe)
+    if cls is None:
+        collector.note("decode hook skipped: decoder class is unknown")
         return
-    cls = type(dcae)
     if getattr(cls, "_acestep_diagnostics", False):
         return
     for name in ("decode", "decode_overlap"):
@@ -212,10 +246,33 @@ def instrument(pipe: Any, collector: Collector) -> None:
 
         def wrapped(*args: Any, _original=original, _name=name, **kwargs: Any) -> Any:
             # Патчится класс, поэтому args[0] — сам декодер, а латенты идут вторым.
+            module = args[0] if args else None
             latents = args[1] if len(args) > 1 else kwargs.get("latents")
             current = _ACTIVE
+            forced = _FORCE_DTYPE
+            if forced is not None and module is not None and hasattr(module, "to"):
+                dtype = _torch_dtype(forced)
+                if dtype is not None:
+                    try:
+                        module.to(dtype)
+                        if hasattr(latents, "to"):
+                            latents = latents.to(dtype)
+                            args = (module, latents) + tuple(args[2:])
+                        if current is not None:
+                            current.fact("decoder_forced_dtype", forced)
+                    except Exception as error:  # noqa: BLE001
+                        if current is not None:
+                            current.note("decoder dtype switch failed: %s" % type(error).__name__)
             if current is not None:
                 current.fact("%s_input" % _name, describe(latents))
+                current.fact(
+                    "decoder_dtype",
+                    "latents=%s sr=%s"
+                    % (
+                        getattr(latents, "dtype", "?"),
+                        kwargs.get("sr"),
+                    ),
+                )
             produced = _original(*args, **kwargs)
             if current is not None:
                 current.fact("latents" if _name == "decode" else "latents_overlap", describe(latents))
@@ -224,4 +281,4 @@ def instrument(pipe: Any, collector: Collector) -> None:
 
         setattr(cls, name, wrapped)
     setattr(cls, "_acestep_diagnostics", True)
-    collector.note("decode hook installed on %s" % cls.__name__)
+    collector.note("decode hook installed on %s" % getattr(cls, "__name__", cls))

@@ -154,5 +154,30 @@ class InstrumentTest(unittest.TestCase):
         self.assertTrue(any("decode hook skipped" in line for line in collector.lines))
 
 
+class DecoderDtypeFlagTest(unittest.TestCase):
+    """Флаг dcae_dtype — диагностика точности декодера (bf16-VAE даёт тишину)."""
+
+    def setUp(self) -> None:
+        from worker import validate
+        from worker.config import build_config
+        from worker_common.errors import WorkerError
+
+        self.validate = staticmethod(validate).__func__
+        self.error = WorkerError
+        self.config = build_config({"WORKER_BACKEND": "mock", "ALLOW_MOCK_BACKEND": "1"})
+
+    def test_accepts_float32_and_normalises_case(self) -> None:
+        request = self.validate({"prompt": "ambient", "dcae_dtype": "Float32"}, self.config)
+        self.assertEqual(request["dcae_dtype"], "float32")
+
+    def test_defaults_to_empty(self) -> None:
+        request = self.validate({"prompt": "ambient"}, self.config)
+        self.assertEqual(request["dcae_dtype"], "")
+
+    def test_rejects_unknown_dtype(self) -> None:
+        with self.assertRaises(self.error):
+            self.validate({"prompt": "ambient", "dcae_dtype": "int8"}, self.config)
+
+
 if __name__ == "__main__":
     unittest.main()
